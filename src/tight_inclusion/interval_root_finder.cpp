@@ -721,7 +721,7 @@ namespace ticcd {
         for (int i = 1; i < vertices.size(); i++) {
             max = max.cwiseMax(vertices[i].cwiseAbs());
         }
-        Vector3 delta = max.cwiseMin(1);
+        Vector3 delta = max.cwiseMax(1);
         Scalar filter = is_vertex_face ? vffilter : eefilter;
         return filter * delta.array().pow(3);
     }
