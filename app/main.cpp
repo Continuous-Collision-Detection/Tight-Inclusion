@@ -43,6 +43,8 @@ static const std::vector<std::string> handcrafted_folders = {{
     "unit-tests",
 }};
 
+static double query_scale = 1; ///< see --scale
+
 void check_sample_queries(
     const bool is_edge_edge,
     const bool is_simulation_data,
@@ -100,7 +102,13 @@ void check_sample_queries(
                 ccd_io::read_ccd_queries(csv.path().string());
 
             for (int i = 0; i < queries.size(); i++) {
-                Eigen::Map<const Matrix8x3> V(&queries[i].vertices[0][0]);
+                // Scaling by a power of two is exact and the co-domain
+                // function is homogeneous of degree 1, so the ground truth
+                // is preserved as long as the world-unit inputs (tolerance,
+                // minimum separation) are scaled along with the points.
+                const Matrix8x3 V =
+                    query_scale
+                    * Eigen::Map<const Matrix8x3>(&queries[i].vertices[0][0]);
                 const bool expected_result = queries[i].ground_truth;
                 total_positives += expected_result;
 
@@ -113,9 +121,10 @@ void check_sample_queries(
                 if (is_edge_edge) {
                     result = edgeEdgeCCD(
                         V.row(0), V.row(1), V.row(2), V.row(3), V.row(4),
-                        V.row(5), V.row(6), V.row(7), err, minimum_seperation,
-                        toi, tolerance, t_max, max_itr, output_tolerance,
-                        no_zero_toi, ccd_method);
+                        V.row(5), V.row(6), V.row(7), err,
+                        query_scale * minimum_seperation, toi,
+                        query_scale * tolerance, t_max, max_itr,
+                        output_tolerance, no_zero_toi, ccd_method);
                     // result = rational::edgeEdgeCCD(
                     //     V.row(0), V.row(1), V.row(2), V.row(3), V.row(4),
                     //     V.row(5), V.row(6), V.row(7), err, minimum_seperation,
@@ -123,9 +132,10 @@ void check_sample_queries(
                 } else {
                     result = vertexFaceCCD(
                         V.row(0), V.row(1), V.row(2), V.row(3), V.row(4),
-                        V.row(5), V.row(6), V.row(7), err, minimum_seperation,
-                        toi, tolerance, t_max, max_itr, output_tolerance,
-                        no_zero_toi, ccd_method);
+                        V.row(5), V.row(6), V.row(7), err,
+                        query_scale * minimum_seperation, toi,
+                        query_scale * tolerance, t_max, max_itr,
+                        output_tolerance, no_zero_toi, ccd_method);
                     // result = rational::vertexFaceCCD(
                     //     V.row(0), V.row(1), V.row(2), V.row(3), V.row(4),
                     //     V.row(5), V.row(6), V.row(7), err, minimum_seperation,
@@ -230,6 +240,14 @@ int main(int argc, char *argv[])
 
     bool print_progress = true;
     app.add_flag("--pbar,!--no-pbar", print_progress, "Hide progress bar");
+
+#ifdef TIGHT_INCLUSION_WITH_SAMPLE_QUERIES
+    app.add_option(
+        "--scale", query_scale,
+        "Scale the sample queries (and the world-unit tolerances) by this "
+        "factor; use a power of two so the scaling is exact and the ground "
+        "truth is preserved");
+#endif
 
     CLI11_PARSE(app, argc, argv);
     logger().debug("Progress bar: {}", print_progress);

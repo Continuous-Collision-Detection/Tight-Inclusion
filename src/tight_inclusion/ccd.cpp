@@ -3,8 +3,11 @@
 #include <tight_inclusion/interval_root_finder.hpp>
 #include <tight_inclusion/timer.hpp>
 
-#include <vector>
+#include <algorithm>
 #include <cassert>
+#include <cmath>
+#include <limits>
+#include <vector>
 
 namespace ticcd {
 
@@ -142,14 +145,14 @@ namespace ticcd {
 
     template <bool is_vertex_face>
     bool
-    CCD(const Vector3 &a_t0,
-        const Vector3 &b_t0,
-        const Vector3 &c_t0,
-        const Vector3 &d_t0,
-        const Vector3 &a_t1,
-        const Vector3 &b_t1,
-        const Vector3 &c_t1,
-        const Vector3 &d_t1,
+    CCD(const Vector3 &a_t0_in,
+        const Vector3 &b_t0_in,
+        const Vector3 &c_t0_in,
+        const Vector3 &d_t0_in,
+        const Vector3 &a_t1_in,
+        const Vector3 &b_t1_in,
+        const Vector3 &c_t1_in,
+        const Vector3 &d_t1_in,
         const Array3 &err_in,
         const Scalar ms_in,
         Scalar &toi,
@@ -166,18 +169,61 @@ namespace ticcd {
 
         bool is_impacting, tmp_is_impacting;
 
+        // Local, possibly normalized (see below), copies of the query
+        Vector3 a_t0 = a_t0_in, b_t0 = b_t0_in, c_t0 = c_t0_in,
+                d_t0 = d_t0_in, a_t1 = a_t1_in, b_t1 = b_t1_in,
+                c_t1 = c_t1_in, d_t1 = d_t1_in;
+
         // Mutable copies for no_zero_toi
         Scalar t_max = t_max_in;
         Scalar tolerance = tolerance_in;
         Scalar ms = ms_in;
 
+        // Normalize the query: recenter it at its bounding-box midpoint and
+        // rescale it by a power of two so its largest coordinate magnitude
+        // lies in (1/2, 1]. The co-domain function is translation-invariant
+        // and homogeneous of degree 1 in the eight input points, and
+        // multiplication by a power of two is exact, so the roots (t, u, v)
+        // are unchanged -- but the rounding-error bound below is evaluated
+        // on coordinates of magnitude <= 1 instead of growing cubically
+        // with the scene's position and size. World-unit inputs (tolerance,
+        // minimum separation) scale with the query; toi is dimensionless.
+        // Only applicable when the error bound is computed per query
+        // (err_in[0] < 0): a caller-provided bound is expressed in the
+        // original coordinates.
+        Scalar scale = 1;
+        if (err_in[0] < 0) {
+            Vector3 *const points[8] = { &a_t0, &b_t0, &c_t0, &d_t0,
+                                         &a_t1, &b_t1, &c_t1, &d_t1 };
+            Vector3 box_min = *points[0], box_max = *points[0];
+            for (int i = 1; i < 8; i++) {
+                box_min = box_min.cwiseMin(*points[i]);
+                box_max = box_max.cwiseMax(*points[i]);
+            }
+            const Vector3 mid = Scalar(0.5) * (box_min + box_max);
+            Scalar extent = 0;
+            for (int i = 0; i < 8; i++) {
+                *points[i] -= mid;
+                extent = std::max(extent, points[i]->cwiseAbs().maxCoeff());
+            }
+            // Guard degenerate (point) queries and non-finite input.
+            if (extent > 0 && std::isfinite(extent)) {
+                scale = std::exp2(-std::ceil(std::log2(extent)));
+                for (int i = 0; i < 8; i++) {
+                    *points[i] *= scale; // exact
+                }
+                ms *= scale;        // exact
+                tolerance *= scale; // exact
+            }
+        }
+
         Array3 tol;
         if constexpr (is_vertex_face) {
             tol = compute_vertex_face_tolerances(
-                a_t0, b_t0, c_t0, d_t0, a_t1, b_t1, c_t1, d_t1, tolerance_in);
+                a_t0, b_t0, c_t0, d_t0, a_t1, b_t1, c_t1, d_t1, tolerance);
         } else {
             tol = compute_edge_edge_tolerances(
-                a_t0, b_t0, c_t0, d_t0, a_t1, b_t1, c_t1, d_t1, tolerance_in);
+                a_t0, b_t0, c_t0, d_t0, a_t1, b_t1, c_t1, d_t1, tolerance);
         }
 
         //////////////////////////////////////////////////////////
@@ -189,6 +235,12 @@ namespace ticcd {
                 std::vector<Vector3>{
                     {a_t0, b_t0, c_t0, d_t0, a_t1, b_t1, c_t1, d_t1}},
                 is_vertex_face, ms > 0);
+            // The recentering subtraction rounds each local coordinate by at
+            // most half an ulp, and the co-domain function is an affine
+            // combination of the points whose coefficient magnitudes sum to
+            // at most 2 over the domain, so allow 2 eps per axis on top of
+            // the evaluation bound (the coordinates are at most 1).
+            err += 2 * std::numeric_limits<Scalar>::epsilon();
         } else {
             err = err_in;
         }
@@ -258,6 +310,9 @@ namespace ticcd {
         } while (no_zero_toi && ++no_zero_toi_iter < MAX_NO_ZERO_TOI_ITER
                  && tmp_is_impacting && toi == 0);
         assert(!no_zero_toi || !is_impacting || toi != 0);
+
+        // Report the achieved co-domain tolerance in the input's units.
+        output_tolerance /= scale;
 
         return is_impacting;
     }
